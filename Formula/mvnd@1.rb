@@ -1,50 +1,53 @@
 class MvndAT1 < Formula
   desc "Apache Maven Daemon"
   homepage "https://github.com/apache/maven-mvnd"
-  license "Apache-2.0"
   version "1.0.3"
+  license "Apache-2.0"
+  revision 1
+
   on_macos do
     on_intel do
-      url "https://downloads.apache.org/maven/mvnd/1.0.3/maven-mvnd-1.0.3-darwin-amd64.zip"
+      url "https://archive.apache.org/dist/maven/mvnd/#{version}/maven-mvnd-#{version}-darwin-amd64.zip"
       sha256 "ef2aa64f6db5811af56172a29343a65c59b4c0d49fb0dc6f116b1a25b6648ce6"
     end
     on_arm do
-      url "https://downloads.apache.org/maven/mvnd/1.0.3/maven-mvnd-1.0.3-darwin-aarch64.zip"
+      url "https://archive.apache.org/dist/maven/mvnd/#{version}/maven-mvnd-#{version}-darwin-aarch64.zip"
       sha256 "6584b99a97b447d298e27e71dcdf5838d458b99fcb87d6105a8b57c8181cfc51"
     end
   end
+
   on_linux do
-    url "https://downloads.apache.org/maven/mvnd/1.0.3/maven-mvnd-1.0.3-linux-amd64.zip"
+    depends_on arch: :x86_64
+    url "https://archive.apache.org/dist/maven/mvnd/#{version}/maven-mvnd-#{version}-linux-amd64.zip"
     sha256 "3090bd3c61cb6af4fd7fe84bcec3d914104f26d02ff32fe881fc73c5bd1746c9"
   end
 
   livecheck do
-    url :stable
+    skip "Pinned to the archived 1.0.3 release"
   end
 
   depends_on "openjdk" => :recommended
 
   def install
-    # Remove windows files
     rm_f Dir["bin/*.cmd"]
 
     bash_completion.install "bin/mvnd-bash-completion.bash"
 
     libexec.install Dir["*"]
 
-    Pathname.glob("#{libexec}/bin/*") do |file|
-      next if file.directory?
-
-      basename = file.basename
-      (bin/basename).write_env_script file, Language::Java.overridable_java_home_env
+    %w[mvnd mvnd.sh].each do |command|
+      (bin/command).write_env_script libexec/"bin"/command, Language::Java.overridable_java_home_env
     end
 
-    daemon = var + 'run/mvnd'
-    FileUtils.mkdir_p "#{daemon}", mode: 0775 unless daemon.exist?
-    FileUtils.ln_sf(daemon, libexec + 'daemon')
+    daemon = var/"run/mvnd"
+    daemon.mkpath
+    ln_sf daemon, libexec/"daemon"
   end
 
   test do
+    assert_equal %w[mvnd mvnd.sh], bin.children.map { |file| file.basename.to_s }.sort
+    assert_match "mvnd) #{version}", shell_output("#{bin}/mvnd --version")
+
     (testpath/"settings.xml").write <<~EOS
       <settings><localRepository>#{testpath}/repository</localRepository></settings>
     EOS
@@ -70,6 +73,7 @@ class MvndAT1 < Formula
         }
       }
     EOS
-    system "#{bin}/mvnd", "-gs", "#{testpath}/settings.xml", "compile"
+    system bin/"mvnd", "-gs", testpath/"settings.xml", "compile"
+    assert_path_exists testpath/"target/classes/org/homebrew/MavenTest.class"
   end
 end

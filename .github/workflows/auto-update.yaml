@@ -8,12 +8,15 @@ on:
     - cron: '7 1 * * *'   # daily at 01:07 UTC = 09:07 China time (UTC+8)
   workflow_dispatch:
 
+concurrency: mvnd-auto-update
+
 permissions:
   contents: write
   pull-requests: write
 
 jobs:
   update:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,72 +31,48 @@ jobs:
           latest="$(gh api repos/apache/maven-mvnd/releases/latest --jq .tag_name)"
           if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Latest release '$latest' is not a stable X.Y.Z version; skipping."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          current="$(grep -E '^\s*version ' Formula/mvnd.rb | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          echo "latest=$latest"   >> "$GITHUB_OUTPUT"
-          echo "current=$current" >> "$GITHUB_OUTPUT"
-          if [[ "$latest" == "$current" ]]; then
-            echo "Already up to date ($current)."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Update available: $current -> $latest"
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+          .github/scripts/update-formula.sh "$latest"
+          if git diff --quiet -- Formula/mvnd.rb; then
+            exit 0
           fi
-
-      - name: Update formula
-        if: steps.latest.outputs.skip == 'false'
-        run: .github/scripts/update-formula.sh "${{ steps.latest.outputs.latest }}"
-
-      - name: Validate formula syntax
-        if: steps.latest.outputs.skip == 'false'
-        run: ruby -c Formula/mvnd.rb
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
       - name: Open pull request
-        if: steps.latest.outputs.skip == 'false'
+        if: steps.latest.outputs.latest != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ steps.latest.outputs.latest }}
         run: |
-          branch="auto-update/mvnd-${{ steps.latest.outputs.latest }}"
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "Branch $branch already exists; a PR is likely open. Skipping."
-            exit 0
+          branch="auto-update/mvnd-$VERSION"
+          existing="$(gh pr list --base "$BASE" --head "$branch" --state open --json isCrossRepository --jq 'map(select(.isCrossRepository == false)) | length')"
+          if [[ "$existing" == 0 ]]; then
+            git add Formula/mvnd.rb
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+              git fetch origin "refs/heads/$branch"
+              # Recover from a failed PR creation only if the branch matches.
+              git diff --cached --exit-code FETCH_HEAD
+            else
+              git config user.name "github-actions[bot]"
+              git config user.email "github-actions[bot]@users.noreply.github.com"
+              git switch -c "$branch"
+              git commit -m "Release $VERSION"
+              git push -u origin "$branch"
+            fi
+            gh pr create --base "$BASE" --head "$branch" --title "Release $VERSION" \
+              --body "Update mvnd and all four platform checksums from https://downloads.apache.org/maven/mvnd/$VERSION/"
           fi
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add Formula/mvnd.rb
-          git commit -m "Release ${{ steps.latest.outputs.latest }}"
-          git push -u origin "$branch"
-          gh pr create \
-            --base master \
-            --head "$branch" \
-            --title "Release ${{ steps.latest.outputs.latest }}" \
-            --body "Automated update of \`mvnd\` from ${{ steps.latest.outputs.current }} to ${{ steps.latest.outputs.latest }}.
 
-          - Bumps \`version\`
-          - Updates macOS (amd64, aarch64) and Linux (amd64) \`url\` + \`sha256\`
-          - Checksums fetched from https://downloads.apache.org/maven/mvnd/${{ steps.latest.outputs.latest }}/
-
-          Please verify the version and checksums before merging."
-
-          # Close superseded auto-update PRs from older versions and delete
-          # their remote branches.
-          gh pr list --state open --json number,headRefName \
-            --jq ".[] | select(.headRefName | startswith(\"auto-update/mvnd-\")) | select(.headRefName != \"$branch\") | .number" \
-          | while read -r num; do
-              [ -n "$num" ] || continue
-              echo "Closing superseded PR #$num"
-              gh pr close "$num" --delete-branch \
-                --comment "Superseded by the PR for mvnd ${{ steps.latest.outputs.latest }}."
-            done
-
-          # Sweep any leftover auto-update/* branches that have no open PR.
-          git ls-remote --heads origin 'auto-update/mvnd-*' \
-            | sed 's#.*refs/heads/##' \
-            | while read -r b; do
-                [ "$b" = "$branch" ] && continue
-                echo "Deleting stale branch $b"
-                git push origin --delete "$b" || true
+          # Only retire older bot PRs from this repository.
+          gh pr list --base "$BASE" --state open --limit 100 --json number,headRefName,isCrossRepository,author \
+            | jq -r --arg version "$VERSION" '
+                def parts: split(".") | map(tonumber);
+                .[] | select(.isCrossRepository == false and .author.login == "app/github-actions")
+                | select(.headRefName | test("^auto-update/mvnd-[0-9]+[.][0-9]+[.][0-9]+$"))
+                | select((.headRefName | sub("^auto-update/mvnd-"; "") | parts) < ($version | parts))
+                | .number' \
+            | while read -r num; do
+                gh pr close "$num" --delete-branch --comment "Superseded by the PR for mvnd $VERSION."
               done

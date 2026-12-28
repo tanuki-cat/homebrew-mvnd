@@ -1,50 +1,60 @@
 class Mvnd < Formula
   desc "Apache Maven Daemon"
   homepage "https://github.com/apache/maven-mvnd"
-  license "Apache-2.0"
   version "1.1.0"
+  license "Apache-2.0"
+  revision 1
+
   on_macos do
     on_intel do
-      url "https://downloads.apache.org/maven/mvnd/1.1.0/maven-mvnd-1.1.0-darwin-amd64.zip"
+      url "https://downloads.apache.org/maven/mvnd/#{version}/maven-mvnd-#{version}-darwin-amd64.zip"
       sha256 "a03a5e4485ebcb6ce50a01a3de5d25bf2df0617bdedb8b5f625d1839753e0649"
     end
     on_arm do
-      url "https://downloads.apache.org/maven/mvnd/1.1.0/maven-mvnd-1.1.0-darwin-aarch64.zip"
+      url "https://downloads.apache.org/maven/mvnd/#{version}/maven-mvnd-#{version}-darwin-aarch64.zip"
       sha256 "ca84e74456dc23e1aff011f56db544db0ad74f99c9b92b9628aabdb445156af6"
     end
   end
+
   on_linux do
-    url "https://downloads.apache.org/maven/mvnd/1.1.0/maven-mvnd-1.1.0-linux-amd64.zip"
-    sha256 "b0f3bc80db8f0f893459919802a3e5910540ee6dba7a7150c4b7ac751c5b1cdb"
+    on_intel do
+      url "https://downloads.apache.org/maven/mvnd/#{version}/maven-mvnd-#{version}-linux-amd64.zip"
+      sha256 "b0f3bc80db8f0f893459919802a3e5910540ee6dba7a7150c4b7ac751c5b1cdb"
+    end
+    on_arm do
+      url "https://downloads.apache.org/maven/mvnd/#{version}/maven-mvnd-#{version}-linux-aarch64.zip"
+      sha256 "5e8234894e0310e0db8964d67b8eeb6277eeedf0627ee3b4484b8248e92b845f"
+    end
   end
 
   livecheck do
-    url :stable
+    url :homepage
+    regex(/^v?(\d+\.\d+\.\d+)$/i)
+    strategy :github_latest
   end
 
   depends_on "openjdk" => :recommended
 
   def install
-    # Remove windows files
     rm_f Dir["bin/*.cmd"]
 
     bash_completion.install "bin/mvnd-bash-completion.bash"
 
     libexec.install Dir["*"]
 
-    Pathname.glob("#{libexec}/bin/*") do |file|
-      next if file.directory?
-
-      basename = file.basename
-      (bin/basename).write_env_script file, Language::Java.overridable_java_home_env
+    %w[mvnd mvnd.sh].each do |command|
+      (bin/command).write_env_script libexec/"bin"/command, Language::Java.overridable_java_home_env
     end
 
-    daemon = var + 'run/mvnd'
-    FileUtils.mkdir_p "#{daemon}", mode: 0775 unless daemon.exist?
-    FileUtils.ln_sf(daemon, libexec + 'daemon')
+    daemon = var/"run/mvnd"
+    daemon.mkpath
+    ln_sf daemon, libexec/"daemon"
   end
 
   test do
+    assert_equal %w[mvnd mvnd.sh], bin.children.map { |file| file.basename.to_s }.sort
+    assert_match "mvnd) #{version}", shell_output("#{bin}/mvnd --version")
+
     (testpath/"settings.xml").write <<~EOS
       <settings><localRepository>#{testpath}/repository</localRepository></settings>
     EOS
@@ -70,6 +80,7 @@ class Mvnd < Formula
         }
       }
     EOS
-    system "#{bin}/mvnd", "-gs", "#{testpath}/settings.xml", "compile"
+    system bin/"mvnd", "-gs", testpath/"settings.xml", "compile"
+    assert_path_exists testpath/"target/classes/org/homebrew/MavenTest.class"
   end
 end

@@ -32,9 +32,30 @@ mvnd --version
 == Auto-update
 
 The formula is kept in sync with upstream by the
-`.github/workflows/auto-update.yaml` workflow. It runs daily (and can be
+`.github/workflows/auto-update.yaml` workflow. It runs daily at 09:07 UTC+8 (and can be
 triggered manually from the Actions tab), checks
 https://github.com/apache/maven-mvnd[apache/maven-mvnd] for the latest *stable*
 release, and, when a newer version is available, opens a pull request that bumps
 `Formula/mvnd.rb` (version + `sha256` for macOS amd64/aarch64 and Linux amd64).
 Merging the PR publishes the new version to the tap.
+
+== Platform support
+
+[cols="1,2,2",options="header"]
+|===
+|Formula |macOS |Linux
+|mvnd |Apple Silicon and Intel |ARM64 and x86_64
+|mvnd@1 (archived 1.0.3) |Apple Silicon and Intel |x86_64 only
+|===
+
+Use the unversioned formula for normal upgrades. The legacy formula stays on
+1.0.3 for compatibility. Both install the same commands, so unlink the active
+formula before switching. Set `JAVA_HOME` to use a specific JDK.
+
+== Maintenance
+
+Run the offline updater tests with `bash .github/scripts/test-update.sh`.
+For a manual release, run `.github/scripts/update-formula.sh X.Y.Z` with the
+new stable version and review `git diff -- Formula/mvnd.rb`. The script
+requires Ruby and curl. It ignores equal and older versions and replaces
+the formula only after all four Apache checksums and Ruby syntax pass validation.

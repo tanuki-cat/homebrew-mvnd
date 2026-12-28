@@ -1,54 +1,46 @@
 #!/usr/bin/env bash
-#
-# Update Formula/mvnd.rb to a given mvnd version.
-#
-# Rewrites the `version` line and, for each platform, the `url` + following
-# `sha256` line (macOS amd64/aarch64 and Linux amd64). Checksums are fetched
-# from the official Apache downloads mirror.
-#
-# Usage: update-formula.sh <version>   e.g. update-formula.sh 1.0.6
-
 set -euo pipefail
 
-VERSION="${1:?usage: update-formula.sh <version>}"
-FORMULA="${FORMULA:-Formula/mvnd.rb}"
-BASE_URL="https://downloads.apache.org/maven/mvnd/${VERSION}"
+exec ruby - "${FORMULA:-Formula/mvnd.rb}" "${1:?usage: update-formula.sh <version>}" <<'RUBY'
+require "open3"
+require "tempfile"
 
-[[ -f "$FORMULA" ]] || { echo "Formula not found: $FORMULA" >&2; exit 1; }
+path, target = ARGV
+abort "Expected a stable X.Y.Z version" unless target.match?(/\A\d+\.\d+\.\d+\z/)
+source = File.read(path)
+versions = source.scan(/^  version "(\d+\.\d+\.\d+)"$/).flatten
+abort "Expected exactly one version" unless versions.size == 1
+current = versions.first
+if Gem::Version.new(target) <= Gem::Version.new(current)
+  puts "No upgrade from #{current} to #{target}"
+  exit
+end
 
-fetch_sha() {
-  # $1 = platform suffix, e.g. darwin-amd64
-  curl -fsSL "${BASE_URL}/maven-mvnd-${VERSION}-${1}.zip.sha256"
-}
+platforms = %w[darwin-amd64 darwin-aarch64 linux-amd64 linux-aarch64]
+prefix = 'https://downloads.apache.org/maven/mvnd/#{version}/maven-mvnd-#{version}-'
+pair = /^( +)url "#{Regexp.escape(prefix)}([\w-]+)\.zip"\n\1sha256 "[a-f0-9]{64}"$/
+unless source.scan(pair).map(&:last).sort == platforms.sort && source.scan(/^ +url "/).size == platforms.size
+  abort "Unexpected platform URLs or checksums"
+end
 
-# Rewrite the url + immediately-following sha256 line for one platform suffix.
-# Matched by suffix (not by old version), so platforms pinned to a different
-# version are still updated correctly.
-update_platform() {
-  local suffix="$1" sha="$2"
-  perl -0pi -e "
-    s{
-      url\s+\"https://downloads\.apache\.org/maven/mvnd/[^\"]*/maven-mvnd-[^\"]*-${suffix}\.zip\"\n
-      (\s*)sha256\s+\"[0-9a-f]+\"
-    }
-    {url \"${BASE_URL}/maven-mvnd-${VERSION}-${suffix}.zip\"\n\${1}sha256 \"${sha}\"}gx
-  " "$FORMULA"
-}
+updated = source.sub(%Q(  version "#{current}"), %Q(  version "#{target}")).sub(/^  revision \d+\n/, "")
+updated.gsub!(pair) do |entry|
+  platform = Regexp.last_match(2)
+  file = "maven-mvnd-#{target}-#{platform}.zip"
+  url = "https://downloads.apache.org/maven/mvnd/#{target}/#{file}.sha256"
+  body, status = Open3.capture2("curl", "-fsSL", "--retry", "3", "--max-time", "30", url)
+  abort "Failed to download #{url}" unless status.success?
+  digest = body.strip.match(/\A([a-fA-F0-9]{64})(?:[ \t]+\*?#{Regexp.escape(file)})?\z/)
+  abort "Invalid checksum for #{file}" unless digest
+  entry.sub(/[a-f0-9]{64}/, digest[1].downcase)
+end
 
-echo "Fetching checksums for mvnd ${VERSION}..."
-SHA_DARWIN_AMD64="$(fetch_sha darwin-amd64)"
-SHA_DARWIN_AARCH64="$(fetch_sha darwin-aarch64)"
-SHA_LINUX_AMD64="$(fetch_sha linux-amd64)"
-
-echo "  darwin-amd64:   ${SHA_DARWIN_AMD64}"
-echo "  darwin-aarch64: ${SHA_DARWIN_AARCH64}"
-echo "  linux-amd64:    ${SHA_LINUX_AMD64}"
-
-# Bump version line.
-perl -pi -e "s/^(\s*version\s+)\"[^\"]*\"/\${1}\"${VERSION}\"/" "$FORMULA"
-
-update_platform "darwin-amd64"   "${SHA_DARWIN_AMD64}"
-update_platform "darwin-aarch64" "${SHA_DARWIN_AARCH64}"
-update_platform "linux-amd64"    "${SHA_LINUX_AMD64}"
-
-echo "Updated ${FORMULA} to ${VERSION}."
+Tempfile.create(["mvnd", ".rb"], File.dirname(path)) do |tmp|
+  tmp.write(updated)
+  tmp.chmod(File.stat(path).mode & 0777)
+  tmp.close
+  abort "Invalid formula" unless system("ruby", "-c", tmp.path)
+  File.rename(tmp.path, path)
+end
+puts "Updated #{path} from #{current} to #{target}"
+RUBY

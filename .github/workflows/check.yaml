@@ -1,0 +1,19 @@
+name: Check tap
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check formula syntax and updater
+        run: |
+          ruby -c Formula/mvnd.rb
+          ruby -c Formula/mvnd@1.rb
+          bash .github/scripts/test-update.sh
